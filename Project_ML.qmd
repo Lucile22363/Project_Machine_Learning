@@ -1,0 +1,220 @@
+---
+title: "Project_ML"
+format: html
+---
+
+#Environment
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(readr)
+```
+
+```{r}
+rm(list=ls())
+```
+
+
+#Load the data
+
+```{r}
+learn_dataset_club <- read.csv("Project-5-files/learn_dataset_club.csv")
+learn_dataset_employment_type <- read.csv("Project-5-files/learn_dataset_employment_type.csv")
+learn_dataset_job <- read.csv("Project-5-files/learn_dataset_job.csv")
+learn_dataset_retired_former <- read.csv("Project-5-files/learn_dataset_retired_former.csv")
+learn_dataset_retired_jobs <- read.csv("Project-5-files/learn_dataset_retired_jobs.csv")
+learn_dataset_retired_pension <- read.csv("Project-5-files/learn_dataset_retired_pension.csv")
+learn_dataset <- read.csv("Project-5-files/learn_dataset.csv")
+
+city_adm <- read.csv("Project-5-files/city_adm.csv")
+city_loc <- read.csv("Project-5-files/city_loc.csv")
+city_pop <- read.csv("Project-5-files/city_pop.csv")
+regions <- read.csv("Project-5-files/regions.csv")
+departments <- read.csv("Project-5-files/departments.csv")
+```
+
+
+#Exploring the datasets
+
+Look at where we have missing values, look at the number of observations in each category for each variable. 
+
+Rq: we have 0 activity_type == ta_2_3 --> moins de 14 ans
+
+Within the dataset_retired_former we have 0 former_employment_type == ce_1_1 (apprenti) and ce_1_4 (stagiaire)
+
+Within dataset_retired_jobs we have 1 job_category == A (apprenti) --> STRANGE !!!
+
+```{r}
+list_datasets <- list(learn_dataset, learn_dataset_employment_type, learn_dataset_job, learn_dataset_retired_former, learn_dataset_retired_jobs, learn_dataset_retired_pension, learn_dataset_club)
+
+var_cat <- c("household_type", "is_student", "activity_type", "highest_diploma", "target", "employment_type", "contract_type", "job_category", "working_conditions", "employer_type", "employee_count", "former_employment_type")
+
+for (db in list_datasets){
+  #look how many NAs for each variable
+  db %>% summarise(across(everything(), ~ sum(is.na(.x))))
+  
+  #look at number of observations for each category for each variable
+  for (var in intersect(var_cat, names(db))){
+    print(c(var, table(db[[var]])))
+  }
+}
+```
+
+Now I want to see the activity types for each datastet - make sure that retired are activity_type == ta_1_1
+
+```{r}
+#merge dataset and job 
+```
+
+
+#Sanity checks
+
+## learn_dataset
+
+### household_type
+
+Strange: 99 female declared household type == m_3_1
+618 male declared household type == m_3_2
+
+les household_type sont hyper incohérents
+```{r}
+learn_dataset %>% filter(household_type == "m_1_1") %>% count(sex) #only have males
+learn_dataset %>% filter(household_type == "m_1_2") %>% count(sex) #only have females
+
+learn_dataset %>% filter(household_type == "m_3_1") %>% count(sex) #strange have 99 females
+learn_dataset %>% filter(household_type == "m_3_2") %>% count(sex) #strange have 618 females
+
+#m_4_1: couple de 2 actifs ayant un emploi 
+learn_dataset %>% filter(household_type == "m_4_1") %>% count(activity_type) #strange!!
+
+#female should have activity_type != ta_1_1
+learn_dataset %>% filter(household_type == "m_4_2", sex == "Female") %>% count(activity_type)
+#if male should have activity_type == ta_1_1
+learn_dataset %>% filter(household_type == "m_4_2", sex == "Male") %>% count(activity_type)
+
+#female should have activity_type == ta_1_1
+learn_dataset %>% filter(household_type == "m_4_3", sex == "Female") %>% count(activity_type) #108 are not ta_1_1
+#if male should have activity_type != ta_1_1
+learn_dataset %>% filter(household_type == "m_4_3", sex == "Male") %>% count(activity_type) #49 are still ta_1_1
+  
+#should have 0 ta_1_1      
+learn_dataset %>% filter(household_type == "m_4_4") %>% count(activity_type) # have 164 ta_1_1
+```
+### is_student
+
+199 people declared that they were students but above 30
+
+```{r}
+learn_dataset %>% filter(is_student, age > 30) %>% count()
+```
+
+### activity_type
+dans les retraités et pré-retraités y a des gens un peu trop jeunes quand même
+dans les élèves, étudiants, moins de 14 ans 44 ont dit qu'ils étaient pas étudiants
+
+```{r}
+#retraités et pré-retraités
+learn_dataset %>% filter(activity_type == "ta_2_1") %>% count(age)
+
+#Elèves, étudiants, stagiaires non rémunéré de 14 ans ou plus
+learn_dataset %>% filter(activity_type == "ta_2_2") %>% count(is_student) #44 answered false
+```
+
+
+#Merge all the datasets
+
+Mes questions: est-ce que pour les jobs on veit différencier les colonnes de retired et employed? 
+Est-ce qu'on veut faire un left join plutôt qu'un merge ?
+
+```{r}
+#learn_dataset_job and learn_dataset_retired_job have the same variables so we have to match their columns
+learn_jobs <- bind_rows(learn_dataset_job, learn_dataset_retired_jobs)
+db_learn <- merge(learn_dataset, learn_jobs, by = "person_id", all = TRUE)
+
+#we do a list with all the remaining person-level datasets to merge them 
+for (db in list(learn_dataset_club, learn_dataset_employment_type, learn_dataset_retired_former, learn_dataset_retired_pension)){
+  db_learn <- merge(db_learn, db, by = "person_id", all = TRUE)
+}
+
+#merge the geographical information
+for (db in list(city_adm, city_pop)){db_learn <- merge(db_learn, db, by = "insee_code", all.x = TRUE)}
+db_learn <- merge(db_learn, departments, by = "department", all = TRUE)
+db_learn <- merge(db_learn, regions, by = "region", all = TRUE)
+```
+
+
+
+# BROUILLON
+#Treating the missing values
+
+En gros là je veux voir si les gens qui donnent les infos dans le files retired ont comme code d'emploi ta_2_1 
+```{r}
+person_id_retired <- learn_dataset_retired_jobs %>% pull(person_id)
+test <- merge(learn_dataset, learn_dataset_retired_jobs, by = "person_id", all.x = TRUE)
+test_2 <- test %>% filter(person_id %in% person_id_retired)
+table(test_2$activity_type)
+
+test3 <- merge(learn_dataset, learn_dataset_job, by = "person_id", all.x = TRUE)
+table(test3$activity_type)
+```
+
+Random forest don't deal with missing values, have to impute them before training
+
+## Employment type
+
+--> pas d'imputation possible
+
+```{r}
+#tous ceux qui ont pas de employment type défini sont ta12 ta21 ta22 ta24 ta25
+na_employment_type <- db_learn %>% filter(is.na(employment_type))
+table(na_employment_type$activity_type)
+
+#tous ceux qui ont employment type défini sont ta11
+na_employment_type <- db_learn %>% filter(!is.na(employment_type))
+table(na_employment_type$activity_type)
+
+#donc pas d'imputation pour employement type
+```
+
+
+## Job
+
+Est-ce qu'on pourrait pas faire l'assumption que le job department is the same as department where they live?
+
+```{r}
+# voir où y a des na dans chaque db
+learn_dataset_job %>%
+  summarise(across(everything(), ~ sum(is.na(.x))))
+
+learn_dataset_retired_jobs %>%
+  summarise(across(everything(), ~ sum(is.na(.x))))
+
+#est-ce qu'on pourrait prédire hrs wrked en utilisant d'autres infos
+## regarde job category: emploi ordinaire, apprenti, autres
+table(learn_dataset_retired_jobs$job_category)
+
+
+learn_dataset_retired_former %>%
+  summarise(across(everything(), ~ sum(is.na(.x))))
+```
+
+
+## Retired
+They are definied as activity_type == ta_2_1 --> 6743 obs
+BUT databases containing info on retirees are 
+- retired_former: 6634 obs
+- retired_jobs: 5565 obs
+- retired_pensions: 5565 obs
+--> est-ce qu'on doit impute ttes les variables pour les retraités ?
+
+BUT bc retired former includes non-employees
+jobs for retirees previously employed
+
+```{r}
+table(db_learn$activity_type)
+
+summarise(learn_dataset)
+```
+
+
