@@ -3,12 +3,13 @@ title: "Project_ML"
 format: html
 ---
 
-#Environment
+# 0. Environment
 
 ```{r}
 library(dplyr)
 library(tidyr)
 library(readr)
+library(ggplot2)
 ```
 
 ```{r}
@@ -16,17 +17,27 @@ rm(list=ls())
 ```
 
 
-#Load the data
+## Load the data
 
 ```{r}
-learn_dataset_club <- read.csv("Project-5-files/learn_dataset_club.csv")
-learn_dataset_employment_type <- read.csv("Project-5-files/learn_dataset_employment_type.csv")
-learn_dataset_job <- read.csv("Project-5-files/learn_dataset_job.csv")
-learn_dataset_retired_former <- read.csv("Project-5-files/learn_dataset_retired_former.csv")
-learn_dataset_retired_jobs <- read.csv("Project-5-files/learn_dataset_retired_jobs.csv")
-learn_dataset_retired_pension <- read.csv("Project-5-files/learn_dataset_retired_pension.csv")
-learn_dataset <- read.csv("Project-5-files/learn_dataset.csv")
+data_directory <- "Project-5-files"
 
+
+#For individual level datasets
+suffixes <- c("", "_club", "_employment_type", "_job", "_retired_former", "_retired_jobs", "_retired_pension")
+
+# set = "learn" or "test"
+load_set_datasets <- function(set) {          
+  for (s in suffixes) {
+    name <- paste0(set, "_dataset", s)
+    assign(name, read.csv(file.path(data_directory, paste0(name, ".csv"))), envir = .GlobalEnv)
+  }
+}
+load_set_datasets("learn")
+load_set_datasets("test")
+
+
+#for geographical variables
 city_adm <- read.csv("Project-5-files/city_adm.csv")
 city_loc <- read.csv("Project-5-files/city_loc.csv")
 city_pop <- read.csv("Project-5-files/city_pop.csv")
@@ -35,36 +46,16 @@ departments <- read.csv("Project-5-files/departments.csv")
 ```
 
 
-#Exploring the datasets
-
-Look at where we have missing values, look at the number of observations in each category for each variable. 
-
-Rq: we have 0 activity_type == ta_2_3 --> moins de 14 ans
-
-Within the dataset_retired_former we have 0 former_employment_type == ce_1_1 (apprenti) and ce_1_4 (stagiaire)
-
-Within dataset_retired_jobs we have 1 job_category == A (apprenti) --> STRANGE !!!
-
-```{r}
-list_datasets <- list(learn_dataset, learn_dataset_employment_type, learn_dataset_job, learn_dataset_retired_former, learn_dataset_retired_jobs, learn_dataset_retired_pension, learn_dataset_club)
-
-var_cat <- c("household_type", "is_student", "activity_type", "highest_diploma", "target", "employment_type", "contract_type", "job_category", "working_conditions", "employer_type", "employee_count", "former_employment_type")
-
-for (db in list_datasets){
-  #look how many NAs for each variable
-  db %>% summarise(across(everything(), ~ sum(is.na(.x))))
-  
-  #look at number of observations for each category for each variable
-  for (var in intersect(var_cat, names(db))){
-    print(c(var, table(db[[var]])))
-  }
-}
-```
+#I. Exploring the datasets
 
 
-#A. Sanity checks
 
-## 1. learn_dataset
+##A. Sanity checks
+
+For the sanity checks, we explore each dataset 1 by 1 and look at the coherence of the answers within the datasets and then across datasets. 
+
+
+### 1. learn_dataset
 
 We observe big inconsistencies within this dataset. Especially between 
 - household_type: activity_type and sex
@@ -72,7 +63,7 @@ We observe big inconsistencies within this dataset. Especially between
 - activity_type: age and is_student
 
 
-### household_type
+i) HOUSEHOLD TYPE 
 
 Strange: 99 female declared household type == m_3_1
 618 male declared household type == m_3_2
@@ -83,6 +74,7 @@ learn_dataset %>% filter(household_type == "m_1_1") %>% count(sex) #only have ma
 learn_dataset %>% filter(household_type == "m_1_2") %>% count(sex) #only have females
 
 learn_dataset %>% filter(household_type == "m_3_1") %>% count(sex) #strange have 99 females
+learn_dataset %>% filter(household_type == "m_3_1", sex == "Female", age >= 25) #if we assume you're at your parents until 25
 learn_dataset %>% filter(household_type == "m_3_2") %>% count(sex) #strange have 618 females
 
 #m_4_1: couple de 2 actifs ayant un emploi 
@@ -102,7 +94,8 @@ learn_dataset %>% filter(household_type == "m_4_3", sex == "Male") %>% count(act
 learn_dataset %>% filter(household_type == "m_4_4") %>% count(activity_type) # have 164 ta_1_1
 ```
 
-### is_student
+
+ii) IS_STUDENT
 
 199 people declared that they were students but above 30
 15 declared that activity_type == retraité ou pré retraité BUT said they are students
@@ -122,40 +115,36 @@ learn_dataset %>% filter(activity_type == "ta_2_1", is_student == "TRUE")
 #beaucoup ont csp 8_4 --> étudiants
 learn_dataset %>% filter(activity_type == "ta_2_2", is_student == "FALSE")
 
+#38
+learn_dataset %>% filter(occupation_42 == "csp_8_4", is_student == "FALSE")
+
 
 #verify occupation_42
 learn_dataset %>% count(is_student, occupation_42)
 ```
 
-Possible corrections: 
-- if you are a retiree, then you cannot be considered as a student ?
-case_when(activity_type == "ta_2_1", ~is_student = FALSE)
-- if your activity is being a student, then you are considered as a student
-case_when(activity_type == "ta_2_2", ~is_student = TRUE)
-- if you occupation_42 is being a student (csp_8_4) then you're considered as a student
-case_when(occupation_42 == "csp_8_4", ~is_student = TRUE)
 
 
-### activity_type
+iii) ACTIVITY_TYPE 
+
 dans les retraités et pré-retraités y a des gens un peu trop jeunes quand même
 dans les élèves, étudiants, moins de 14 ans 44 ont dit qu'ils étaient pas étudiants
 
 ```{r}
 #retraités et pré-retraités
 learn_dataset %>% filter(activity_type == "ta_2_1") %>% count(age)
-learn_dataset %>% filter(activity_type == "ta_2_1") %>% count(occupation_42, age)
-
-#Elèves, étudiants, stagiaires non rémunéré de 14 ans ou plus
-learn_dataset %>% filter(activity_type == "ta_2_2") %>% count(is_student) #44 answered false
+learn_dataset %>% filter(activity_type == "ta_2_1", age < 60) %>% count(occupation_42)
 ```
 
 
-## 2. learn_dataset_employment_type
+
+### 2. learn_dataset_employment_type
 
 Here, the dataset is consistent with the main dataset regarding the activity_type - they are all ta_1_1. 
 However, when matching this dataset with learn_dataset_jobs we observe a few inconsistencies between employment_type and contract_type. 
 
-### i) Does the presence in that file match the activity_type from the main dataset? 
+
+i) Does the presence in that file match the activity_type from the main dataset? 
 
 Yes, all the repondants are ta_1_1, and we have the same amount of ta_1_1 in this dataset and in the main dataset, meaning that all employed have answered. 
 
@@ -164,7 +153,7 @@ merge(learn_dataset, learn_dataset_employment_type, by = "person_id") %>% count(
 ```
 
 
-### ii) If we merge this dataset with learn_dataset_job does employment_type and contract_type match? 
+ii) If we merge this dataset with learn_dataset_job does employment_type and contract_type match? 
 
 According to the assignment, the most trusthworthy dataset is main dataset learn_dataset, then the learn_dataset_employment_type and then the leanr_dataset_jobs. Hence we should first verify the consistency between learn_dataset and learn_dataset_employement_type, and then look at learn_dataset_jobs. 
 
@@ -199,25 +188,17 @@ ce_2_2 = Non salariés : Employeurs
 ce_2_3 = Non salariés : Aides familiaux
 
 ```{r}
-merge(learn_dataset_employment_type, learn_dataset_job, by = "person_id") %>% count(employment_type, contract_type)
-```
-
-Là si on veut corriger on peut regarder les réponses aux 3 questions.
-- employment_type == ce_1_1 & job_category == A --> contract_type = APP
-- employment_type == ce_1_6 & contract_type == CDI --> job_category == 0
-employment_type == ce_1_3 ou ce_1_4 devraient pas avoir de CDI !!
-```{r}
 merge(learn_dataset_employment_type, learn_dataset_job, by = "person_id") %>% count(employment_type, contract_type, job_category)
 ```
 
 
 
-## 3. learn_dataset_job 
+### 3. learn_dataset_job 
 
 We observe inconsistencies within the dataset between contract_type and job_category.
 With the main dataset, activity_type is consistent (all are ta_1_1) BUT is_student is not consistent with APP. 
 
-### i) Consistency within the dataset - do contract_type and job_category match? 
+i) Consistency within the dataset - do contract_type and job_category match? 
 
 The answer is no ... 
 
@@ -246,7 +227,9 @@ learn_dataset_job %>% filter(contract_type == "TTP") %>%
   count(job_category)
   
 ```
-### ii) Consistency with main dataset learn_dataset? 
+
+
+ii) Consistency with main dataset learn_dataset? 
 
 1. Does the presence in that file match the activity_type from the main dataset? 
 
@@ -268,11 +251,12 @@ merge(learn_dataset, learn_dataset_job, by = "person_id") %>% filter(contract_ty
 ```
 
 
-## 4. learn_dataset_retired_former - CONSISTENT
+### 4. learn_dataset_retired_former - CONSISTENT
 
-### i) Does the presence in that file match the activity_type from the main dataset? 
 
-Here, all the repondants (6743) are indeed ta_2_1 in the main dataset. However, we have more ta_2_1 in the main dataset (6743), meaning that all retirees and pre-retirees did not answer. 
+i) Does the presence in that file match the activity_type from the main dataset? 
+
+Here, all the repondants (6634) are indeed ta_2_1 in the main dataset. However, we have more ta_2_1 in the main dataset (6743), meaning that all retirees and pre-retirees did not answer. 
 
 ```{r}
 #check the number of ta_2_1 in the overall dataset
@@ -294,7 +278,7 @@ merge(learn_dataset, learn_dataset_retired_former, by = "person_id") %>% filter(
 
 
 
-### ii) If we merge this dataset with learn_dataset_retired_jobs does former_employment_type and contract_type match? 
+ii) If we merge this dataset with learn_dataset_retired_jobs does former_employment_type and contract_type match? 
 
 According to the assignment, the most trusthworthy dataset is main dataset learn_dataset, then the learn_dataset_retired_former and then the learn_dataset_retired_jobs Hence we should first verify the consistency between learn_dataset and learn_dataset_retired_former, and then look at learn_dataset_retired_jobs 
 
@@ -328,13 +312,14 @@ ce_2_2 = Non salariés : Employeurs
 ce_2_3 = Non salariés : Aides familiaux
 
 ```{r}
-merge(learn_dataset_retired_former, learn_dataset_retired_jobs, by = "person_id") %>% count(former_employment_type, contract_type)
+merge(learn_dataset_retired_former, learn_dataset_retired_jobs, by = "person_id") %>% count(former_employment_type, contract_type, job_category)
 ```
 
 
-## 5. learn_dataset_retired_jobs - quelques soucis 
+### 5. learn_dataset_retired_jobs - quelques soucis 
 
-### i) Consistency within the dataset - do contract_type and job_category match? 
+
+i) Consistency within the dataset - do contract_type and job_category match? 
 
 The answer is no ... 
 
@@ -358,7 +343,8 @@ learn_dataset_retired_jobs %>% filter(contract_type == "TOA") %>% count(job_cate
 learn_dataset_retired_jobs %>% filter(contract_type == "TTP") %>% count(job_category)
 ```
 
-### ii) Does the presence in that file match the activity_type from the main dataset? 
+
+ii) Does the presence in that file match the activity_type from the main dataset? 
 
 Here, all the repondants (5565) are indeed ta_2_1 in the main dataset. However, we have more ta_2_1 in the main dataset (6743), meaning that all retirees and pre-retirees did not answer. 
 
@@ -375,26 +361,42 @@ merge(learn_dataset, learn_dataset_retired_jobs, by = "person_id") %>% count(occ
 ```
 
 
-#B. Dealing with the missing values
+##B. Dealing with the missing values
+
+Look at where we have missing values, look at the number of observations in each category for each variable.
 
 learn_dataset, learn_employment_type, learn_dataset_retired_former, learn_dataset_retired_pensions, learn_dataset_club  have no missing values
 
-##1. learn_dataset_job
-
-Has 10 missing job_department --> peut faire l'hyp que c'est = insee_code
-293 missing employer_type --> do we care ? 
-5 missing working_hours --> put the mean ? or plutôt imputation en utilisant le reste des infos sur le job - POURQUOI J'AI DES WORKED_HRS = 200 ??
-245 missing employee_count --> do we care ? 
-
 ```{r}
-#it's only economic_sector == OZ (admin publique)
-learn_dataset_job %>% filter(is.na(working_hours))
+list_datasets <- list(learn_dataset, learn_dataset_employment_type, learn_dataset_job, learn_dataset_retired_former, learn_dataset_retired_jobs, learn_dataset_retired_pension, learn_dataset_club)
 
-learn_dataset_job %>% filter(economic_sector == "OZ") 
+var_cat <- c("household_type", "is_student", "activity_type", "highest_diploma", "target", "employment_type", "contract_type", "job_category", "working_conditions", "employer_type", "employee_count", "former_employment_type")
+
+for (db in list_datasets){
+  #look how many NAs for each variable
+  db %>% summarise(across(everything(), ~ sum(is.na(.x))))
+  
+  #look at number of observations for each category for each variable
+  for (var in intersect(var_cat, names(db))){
+    print(c(var, table(db[[var]])))
+  }
+}
 ```
 
 
-##2. learn_dataset_retired_jobs
+###1. learn_dataset_job
+
+Has 10 missing job_department --> peut faire l'hyp que c'est = insee_code
+293 missing employer_type --> do we care ? 
+5 missing working_hours --> put the median ? or plutôt imputation en utilisant le reste des infos sur le job - POURQUOI J'AI DES WORKED_HRS = 200 ??
+245 missing employee_count --> do we care ? 
+
+```{r}
+learn_dataset_job %>% summarise(across(everything(), ~ sum(is.na(.x))))
+```
+
+
+###2. learn_dataset_retired_jobs
 
 175 missing former department --> y en a 2 pour lesquels on a job_department - et sinon insee_code?
 176 missing job_department --> y en a 3 pour lequels on a former_department - et sinon insee_code?
@@ -403,32 +405,227 @@ learn_dataset_job %>% filter(economic_sector == "OZ")
 331 missing employee_count --> do we care?
 
 ```{r}
+learn_dataset_retired_jobs %>% summarise(across(everything(), ~ sum(is.na(.x))))
+
 learn_dataset_retired_jobs %>% filter(is.na(former_department)) %>% count(job_department)
 learn_dataset_retired_jobs %>% filter(is.na(job_department)) %>% count(former_department)
 ```
 
 
 
-#C. Merge all the datasets
+# II. Final datasets 
 
-Mes questions: est-ce que pour les jobs on veit différencier les colonnes de retired et employed? 
-Est-ce qu'on veut faire un left join plutôt qu'un merge ?
+## A. Merge all the datasets
 
 ```{r}
-#learn_dataset_job and learn_dataset_retired_job have the same variables so we have to match their columns
-learn_jobs <- bind_rows(learn_dataset_job, learn_dataset_retired_jobs)
-db_learn <- merge(learn_dataset, learn_jobs, by = "person_id", all = TRUE)
+build_db <- function(set) {   # set = "learn" or "test"
+  d <- function(suffix = "") get(paste0(set, "_dataset", suffix))
 
-#we do a list with all the remaining person-level datasets to merge them 
-for (db in list(learn_dataset_club, learn_dataset_employment_type, learn_dataset_retired_former, learn_dataset_retired_pension)){
-  db_learn <- merge(db_learn, db, by = "person_id", all = TRUE)
+  #we rename former_employment_type by employment_type so that we don't have 2 different columns when merging all the databases
+  retired_former <- d("_retired_former") %>% rename(employment_type = former_employment_type)
+
+  #we do a list with all the person-level datasets to merge them 
+  db <- d()
+  #job and retired_job have the same variables so we have to match their columns
+  for (x in list(bind_rows(d("_job"), d("_retired_jobs")),
+                 bind_rows(d("_employment_type"), retired_former),
+                 d("_retired_pension"),
+                 d("_club"))){
+    db <- merge(db, x, by = "person_id", all = TRUE)
+  }
+
+  #merge the geographical information
+  for (x in list(city_adm, city_pop)){db <- merge(db, x, by = "insee_code", all.x = TRUE)}
+  db <- merge(db, departments, by = "department", all = TRUE)
+  db <- merge(db, regions, by = "region", all = TRUE)
+  
+  # move department and region to the end
+  db <- db %>% relocate(department, region, .after = last_col())
+
+  # one row per person, as in the main table
+  stopifnot(nrow(db) == nrow(d()), !anyDuplicated(db$person_id))
+  db
 }
 
-#merge the geographical information
-for (db in list(city_adm, city_pop)){db_learn <- merge(db_learn, db, by = "insee_code", all.x = TRUE)}
-db_learn <- merge(db_learn, departments, by = "department", all = TRUE)
-db_learn <- merge(db_learn, regions, by = "region", all = TRUE)
+
+db_learn <- build_db("learn")
+db_test  <- build_db("test")
 ```
+
+
+## B. Corrections
+
+### 1. Sanity checks
+
+i) is_student - BIZARRE 
+
+For students, we decide to modify the answers of the retirees who declared being a student and the students (according to activity_type and occupation_42) who did not declare being students. 
+
+
+ATTENTION Si tu re run le code d'avant y a encore des réponses un peu absurdes quand même ... surtt y a encore 185 personnes qui ont plus de 30 ans 
+avnt y en avais 199 - bizarre parce que y avait 44 personnes avec ta_2_2 is_student == FALSE
+
+```{r}
+replace_is_student <- function(final_dataset){
+  final_dataset <- final_dataset %>% mutate(
+  #we don't consider retirees as students
+  is_student = case_when(activity_type == "ta_2_1" ~ FALSE,
+                         #we consider people with csp_8_4 (élèves étudiants) and ta_2_2 (élèves étudiants ...) as students
+                        activity_type == "ta_2_2" | occupation_42 == "csp_8_4" ~ TRUE,
+                        #we don't modify the other values
+                        .default = is_student)
+    )
+}
+
+db_learn <- replace_is_student(db_learn)
+db_test <- replace_is_student(db_test)
+
+
+#checks
+db_learn %>% filter(contract_type == "APP") %>% count(is_student, occupation_42, age) 
+db_learn %>% filter(contract_type == "A") %>% count(is_student)
+```
+#### si je refais les tests d'avant c'est pas très concluant
+```{r}
+db_learn %>% filter(is_student, age > 30) %>% count()
+db_learn %>% filter(is_student, age > 30)
+
+
+#verify actvity_type
+db_learn %>% filter(is_student == TRUE) %>% count(activity_type, is_student)
+
+#15 declared that activity_type == retraité ou pré retraité BUT said they are students - eux ils ont pas du tout l'âge d'être étudiants mdrr
+db_learn %>% filter(activity_type == "ta_2_1", is_student == "TRUE")
+
+#44 said that they are ta_2_2 = Elèves, étudiants, stagiaires non rémunéré de 14 ans ou plus but is_students == FALSE
+#beaucoup ont csp 8_4 --> étudiants
+db_learn %>% filter(activity_type == "ta_2_2", is_student == "FALSE")
+
+
+#verify occupation_42
+db_learn %>% count(is_student, occupation_42)
+```
+
+
+ii)  Align employment_type, contract_type, job_category - SOUCIS ceux où ya pas de employment type
+
+We expect to have:
+- ce_1_1, APP, A
+- ce_1_3, AUT, X
+- ce_1_4, AUT, X
+- ce_1_6, CDI, O
+
+However for ce_1_2 and ce_1_5 the definitions are too broad to properly have expectations on the combination of the 3. We don't expect to have CDD or CDI but no clear definition for X or O. So we don't modify those combinations.
+
+It is said in the assignment that the employment_type is more reliable so we always take is as reference and only modify the other two variables to ensure coherence. 
+
+```{r}
+replace_job_description <- function(final_dataset){
+  final_dataset <- final_dataset %>% mutate(
+  job_category = case_when((employment_type == "ce_1_1" & contract_type == "APP") ~ "A", 
+                            ((employment_type == "ce_1_3" | employment_type == "ce_1_4") & contract_type == "AUT") ~ "X",
+                            (employment_type == "ce_1_6" & contract_type == "CDI") ~ "O", 
+                           .default = job_category),
+  contract_type = case_when((employment_type == "ce_1_1" & job_category == "A") ~ "APP", 
+                            ((employment_type == "ce_1_3" | employment_type == "ce_1_4") & job_category == "X") ~ "AUT",
+                            (employment_type == "ce_1_6" & job_category == "O") ~ "CDI", 
+                            .default = contract_type)
+  )
+}
+
+
+db_learn <- replace_job_description(db_learn)
+db_test <- replace_job_description(db_test)
+
+
+#verifications
+db_learn %>% count(employment_type, contract_type, job_category)
+db_test %>% count(employment_type, contract_type, job_category)
+```
+
+
+### 2. Missing values
+
+i) job_department and former_department
+
+```{r}
+replace_department <- function(final_dataset, id_job, id_former_jobs){
+  #we assume that they are working in the same department as they live in 
+  final_dataset <- final_dataset %>% mutate(
+  #for the employees
+  job_department = if_else(person_id %in% id_job & is.na(job_department), department, job_department), 
+  
+  #for the retirees
+  job_department = case_when(person_id %in% id_former_jobs & is.na(job_department) & !(is.na(former_department)) ~ former_department, 
+                             person_id %in% id_former_jobs & is.na(job_department) & is.na(former_department) ~ department, 
+                             .default = job_department), 
+  #we assume they didn't change department
+  ## if we know their former job_department, we assume their former_department is the same
+  former_department = case_when(person_id %in% id_former_jobs & is.na(former_department) & !(is.na(job_department)) ~ job_department,
+                                ## if we don't know their former job_department, we assume their current department is the same
+                                person_id %in% id_former_jobs & is.na(former_department) & is.na(job_department) ~ department,
+                                #if we already know their former department we dont change the value
+                                .default = former_department)
+  )
+}
+
+
+#we identify those in the job dataset
+learn_id_job <- learn_dataset_job$person_id
+test_id_job <- test_dataset_job$person_id
+#we identify those in the retired jobs dataset
+learn_id_former_jobs <- learn_dataset_retired_jobs$person_id
+test_id_former_jobs <- test_dataset_retired_jobs$person_id
+
+db_learn <- replace_department(db_learn, learn_id_job, learn_id_former_jobs)
+db_test <- replace_department(db_test, test_id_job, test_id_former_jobs)
+
+
+#verifications
+db_learn %>% filter(person_id %in% learn_id_job, person_id %in% learn_id_former_jobs, is.na(job_department))
+db_learn %>% filter(person_id %in% learn_id_job, person_id %in% learn_id_former_jobs, is.na(former_department))
+
+```
+
+ii) working_hours
+
+Par logique, on va choisir de grouper par secteur économique et working_conditions. Makes more sense to say that you are going to have significantly different working hours across economic sectors and across working conditions (will work less if temps partiel than temps complet). 
+
+```{r}
+#we look at the distribution of working_hours within economic_sector, contract_type and working_conditions
+learn_dataset_job %>% ggplot(aes(x = economic_sector, y= working_hours)) +
+  geom_boxplot()
+learn_dataset_job %>% ggplot(aes(x = contract_type, y= working_hours)) +
+  geom_boxplot()
+learn_dataset_job %>% ggplot(aes(x = working_conditions, y= working_hours)) +
+  geom_boxplot()
+
+
+#compute the median of working_hours for each group of economic_sector and working_conditions
+#we take data on retirees and employed
+median_working_hours <- db_learn %>% group_by(economic_sector, working_conditions) %>%
+  summarise(median_worked_hours = median(working_hours, na.rm = TRUE), n= n(), .groups = "drop")
+
+
+replace_working_hours <- function(final_dataset, id_job, id_former_jobs){
+  #impute missing variable with the median of its economic sector and working_conditions
+  final_dataset <- final_dataset %>% left_join(median_working_hours %>% select(-n), by = c("economic_sector", "working_conditions")) %>%
+    mutate(working_hours = ifelse(is.na(working_hours) & (person_id %in% id_job | person_id %in% id_former_jobs), 
+                                  median_worked_hours,
+                                  working_hours)) %>%
+  select(-median_worked_hours)
+}
+
+
+db_learn <- replace_working_hours(db_learn, learn_id_job, learn_id_former_jobs)
+db_test <- replace_working_hours(db_test, test_id_job, test_id_former_jobs)
+
+
+#make sure there's no NA anymmore
+db_learn %>% filter(person_id %in% learn_id_job, person_id %in% learn_id_job) %>% count(is.na(working_hours))
+db_test %>% filter(person_id %in% test_id_job, person_id %in% test_id_job) %>% count(is.na(working_hours))
+```
+
 
 ## verify the ranges of each value
 ```{r}
@@ -439,6 +636,29 @@ summary(db_learn %>% select(age, salary, working_hours, retirement_age, retireme
 
 
 # BROUILLON
+## merge
+
+```{r}
+#we rename former_employment_type by employment_type so that we don't have 2 different columns when merging all the databases
+learn_dataset_retired_former <- learn_dataset_retired_former %>% rename(employment_type = former_employment_type)
+
+
+#we do a list with all the person-level datasets to merge them 
+db_learn <- learn_dataset
+#learn_dataset_job and learn_dataset_retired_job have the same variables so we have to match their columns
+for (db in list(bind_rows(learn_dataset_job, learn_dataset_retired_jobs), 
+                bind_rows(learn_dataset_employment_type, learn_dataset_retired_former),
+                learn_dataset_retired_pension,
+                learn_dataset_club)){
+  db_learn <- merge(db_learn, db, by = "person_id", all = TRUE)
+}
+
+#merge the geographical information
+for (db in list(city_adm, city_pop)){db_learn <- merge(db_learn, db, by = "insee_code", all.x = TRUE)}
+db_learn <- merge(db_learn, departments, by = "department", all = TRUE)
+db_learn <- merge(db_learn, regions, by = "region", all = TRUE)
+```
+
 #Treating the missing values
 
 En gros là je veux voir si les gens qui donnent les infos dans le files retired ont comme code d'emploi ta_2_1 
