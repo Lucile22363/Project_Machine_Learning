@@ -664,23 +664,23 @@ summary(db_learn %>% select(age, salary, working_hours, retirement_age, retireme
 
 ```{r}
 #we rename former_employment_type by employment_type so that we don't have 2 different columns when merging all the databases
-learn_dataset_retired_former <- learn_dataset_retired_former %>% rename(employment_type = former_employment_type)
+#learn_dataset_retired_former <- learn_dataset_retired_former %>% rename(employment_type = former_employment_type)
 
 
 #we do a list with all the person-level datasets to merge them 
-db_learn <- learn_dataset
+#db_learn <- learn_dataset
 #learn_dataset_job and learn_dataset_retired_job have the same variables so we have to match their columns
-for (db in list(bind_rows(learn_dataset_job, learn_dataset_retired_jobs), 
-                bind_rows(learn_dataset_employment_type, learn_dataset_retired_former),
-                learn_dataset_retired_pension,
-                learn_dataset_club)){
-  db_learn <- merge(db_learn, db, by = "person_id", all = TRUE)
-}
+#for (db in list(bind_rows(learn_dataset_job, learn_dataset_retired_jobs), 
+#                bind_rows(learn_dataset_employment_type, learn_dataset_retired_former),
+#                learn_dataset_retired_pension,
+#                learn_dataset_club)){
+#  db_learn <- merge(db_learn, db, by = "person_id", all = TRUE)
+#}
 
 #merge the geographical information
-for (db in list(city_adm, city_pop)){db_learn <- merge(db_learn, db, by = "insee_code", all.x = TRUE)}
-db_learn <- merge(db_learn, departments, by = "department", all = TRUE)
-db_learn <- merge(db_learn, regions, by = "region", all = TRUE)
+#for (db in list(city_adm, city_pop)){db_learn <- merge(db_learn, db, by = "insee_code", all.x = TRUE)}
+#db_learn <- merge(db_learn, departments, by = "department", all = TRUE)
+#db_learn <- merge(db_learn, regions, by = "region", all = TRUE)
 ```
 
 #Treating the missing values
@@ -754,3 +754,287 @@ table(db_learn$activity_type)
 
 summarise(learn_dataset)
 ```
+
+# III. Learning part
+
+## A. Group the categories
+
+The variables with too many categories are replaced by coarser ones. We do
+this before the split, as the groups come from the documentation files and
+do not use the target.
+
+```{r}
+db_learn <- db_learn |> mutate(target = as.factor(target))
+
+## load the tables that give the groups
+club_map <- read.csv(file.path(data_directory, "code_club.csv"))
+
+group_categories <- function(df) {
+  df |>
+    ## insee_code: add the coordinates of the city
+    ## (city_type, city_population and region are already there)
+    left_join(city_loc |> select(insee_code, X, Y), by = "insee_code") |>
+    ## departments of the job: use the region
+    left_join(
+      departments |> select(job_department = department, job_region = region),
+      by = "job_department"
+    ) |>
+    left_join(
+      departments |> select(former_department = department, former_region = region),
+      by = "former_department"
+    ) |>
+    ## club: use the category of the federation
+    left_join(
+      club_map |> select(club = Code, club_category = Categorie),
+      by = "club"
+    ) |>
+    mutate(
+      ## someone who is not in the club file is not a member of a club
+      club_category = if_else(is.na(club), "none", paste0("cat_", club_category)),
+      region = as.factor(region),
+      job_region = as.factor(job_region),
+      former_region = as.factor(former_region)
+    ) |>
+    ## remove the detailed variables
+    ## job_description: its groups (N2) are already given by occupation_42
+    ## and former_occupation_42
+    select(-c(
+      insee_code, department, job_department, former_department,
+      club, job_description,
+      Nom.de.la.commune, Nom.du.département, Nom.de.la.région
+    )) |>
+    ## the models need factors
+    mutate(across(where(is.character) | where(is.logical), as.factor))
+}
+
+db_learn <- group_categories(db_learn)
+db_test <- group_categories(db_test)
+```
+
+## B. Training set and holdout set
+
+We keep 20 % of the learning set for the final evaluation. db_holdout is not
+used before the last section.
+
+```{r}
+library(rsample)
+
+## the medians of working_hours must be computed on the training set only:
+## we put the missing values back before the split
+missing_hours <- c(
+  learn_dataset_job |> filter(is.na(working_hours)) |> pull(person_id),
+  learn_dataset_retired_jobs |> filter(is.na(working_hours)) |> pull(person_id)
+)
+missing_hours_test <- c(
+  test_dataset_job |> filter(is.na(working_hours)) |> pull(person_id),
+  test_dataset_retired_jobs |> filter(is.na(working_hours)) |> pull(person_id)
+)
+db_learn$working_hours[db_learn$person_id %in% missing_hours] <- NA
+db_test$working_hours[db_test$person_id %in% missing_hours_test] <- NA
+
+set.seed(0)
+db_split <- initial_split(db_learn, prop = 0.8, strata = target)
+
+## same imputation as before, with the medians of the training set
+median_working_hours <- training(db_split) |>
+  group_by(economic_sector, working_conditions) |>
+  summarise(
+    median_worked_hours = median(working_hours, na.rm = TRUE),
+    n = n(), .groups = "drop"
+  )
+db_learn <- replace_working_hours(db_learn, learn_id_job, learn_id_former_jobs)
+db_test <- replace_working_hours(db_test, test_id_job, test_id_former_jobs)
+
+## the rows are the same, so we keep the same split
+db_split$data <- db_learn
+db_train <- training(db_split)
+db_holdout <- testing(db_split)
+```
+
+## C. Common elements for the three models
+
+```{r}
+library(recipes)
+library(parsnip)
+library(workflows)
+library(tune)
+library(yardstick) ## for metric_set
+library(bonsai) ## LightGBM and CatBoost for tidymodels
+
+## same recipe for the three models
+## categorical variables: a missing value becomes the category "unknown"
+## numerical variables: the missing values are left to the models
+db_recipe <- db_train |>
+  recipe(target ~ .) |>
+  step_rm(person_id) |>
+  step_novel(all_nominal_predictors()) |>
+  step_unknown(all_nominal_predictors())
+
+## same folds for the three models
+set.seed(0)
+cv_folds <- vfold_cv(db_train, v = 5, strata = target)
+
+nb_cores <- parallel::detectCores()
+```
+
+## D. Random forest
+
+```{r}
+my_rf <- rand_forest(trees = 500, mtry = tune(), min_n = tune()) |>
+  set_mode("classification") |>
+  set_engine("ranger", num.threads = nb_cores)
+
+rf_grid <- expand.grid(
+  mtry = c(3L, 5L, 8L, 12L),
+  min_n = c(2L, 5L, 10L, 20L, 40L)
+)
+
+set.seed(0)
+rf_results <- workflow() |>
+  add_model(my_rf) |>
+  add_recipe(db_recipe) |>
+  tune_grid(
+    resamples = cv_folds,
+    grid = rf_grid,
+    metrics = metric_set(accuracy)
+  )
+
+autoplot(rf_results)
+rf_results |> show_best(metric = "accuracy", n = 3)
+```
+
+## E. LightGBM
+
+```{r}
+my_lgbm <- boost_tree(
+  trees = tune(),
+  learn_rate = tune(),
+  tree_depth = tune()
+) |>
+  set_mode("classification") |>
+  set_engine("lightgbm", num_threads = nb_cores)
+
+lgbm_grid <- expand.grid(
+  trees = c(200L, 400L, 800L, 1200L, 2000L, 3000L),
+  learn_rate = c(0.01, 0.02, 0.05, 0.1),
+  tree_depth = c(3L, 5L, 8L)
+)
+
+set.seed(0)
+lgbm_results <- workflow() |>
+  add_model(my_lgbm) |>
+  add_recipe(db_recipe) |>
+  tune_grid(
+    resamples = cv_folds,
+    grid = lgbm_grid,
+    metrics = metric_set(accuracy)
+  )
+
+autoplot(lgbm_results)
+lgbm_results |> show_best(metric = "accuracy", n = 3)
+```
+
+## F. CatBoost
+
+```{r}
+my_catboost <- boost_tree(
+  trees = tune(),
+  learn_rate = tune(),
+  tree_depth = tune()
+) |>
+  set_mode("classification") |>
+  set_engine("catboost", thread_count = nb_cores)
+
+catboost_grid <- expand.grid(
+  trees = c(200L, 400L, 800L, 1200L, 2000L),
+  learn_rate = c(0.05, 0.1),
+  tree_depth = c(4L, 6L, 8L)
+)
+
+set.seed(0)
+catboost_results <- workflow() |>
+  add_model(my_catboost) |>
+  add_recipe(db_recipe) |>
+  tune_grid(
+    resamples = cv_folds,
+    grid = catboost_grid,
+    metrics = metric_set(accuracy)
+  )
+
+autoplot(catboost_results)
+catboost_results |> show_best(metric = "accuracy", n = 3)
+```
+
+## G. Comparison of the models
+
+The three models are compared on the same folds, each one with its best
+meta-parameters.
+
+```{r}
+all_best <- bind_rows(
+  `Random forest` = rf_results |> show_best(metric = "accuracy", n = 1),
+  LightGBM = lgbm_results |> show_best(metric = "accuracy", n = 1),
+  CatBoost = catboost_results |> show_best(metric = "accuracy", n = 1),
+  .id = "Model"
+) |>
+  arrange(desc(mean))
+all_best
+
+ggplot(all_best, aes(x = Model, y = mean)) +
+  geom_point() +
+  geom_errorbar(
+    aes(ymin = mean - 2 * std_err, ymax = mean + 2 * std_err),
+    width = 0.2
+  ) +
+  labs(y = "accuracy")
+```
+
+## H. Final model on the holdout set
+
+The model with the best CV accuracy is fitted on the full training set and
+evaluated once on the holdout set. Nothing should be changed after this
+step.
+
+```{r}
+all_models <- list(
+  `Random forest` = my_rf, LightGBM = my_lgbm, CatBoost = my_catboost
+)
+all_results <- list(
+  `Random forest` = rf_results, LightGBM = lgbm_results,
+  CatBoost = catboost_results
+)
+best_name <- all_best$Model[1]
+best_params <- all_results[[best_name]] |> select_best(metric = "accuracy")
+
+final_workflow <- workflow() |>
+  add_model(all_models[[best_name]]) |>
+  add_recipe(db_recipe) |>
+  finalize_workflow(best_params)
+
+set.seed(0)
+final_results <- final_workflow |>
+  last_fit(db_split, metrics = metric_set(accuracy, roc_auc))
+
+holdout_accuracy <- final_results |>
+  collect_metrics() |>
+  filter(.metric == "accuracy") |>
+  pull(.estimate)
+cat("Final model:", best_name, "\n")
+cat("Accuracy by CV:", all_best$mean[1], "\n")
+cat("Accuracy on holdout:", holdout_accuracy, "\n")
+
+final_results |> collect_metrics()
+
+holdout_pred <- final_results |> collect_predictions()
+holdout_pred |> conf_mat(target, .pred_class)
+
+## recall of each class
+holdout_pred |> recall(target, .pred_class, event_level = "first")
+holdout_pred |> recall(target, .pred_class, event_level = "second")
+
+## ROC curve
+holdout_pred |>
+  roc_curve(target, .pred_A) |>
+  autoplot()
+```
+
